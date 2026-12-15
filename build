@@ -10,6 +10,7 @@ CONFIG="Release"
 DERIVED="$ROOT_DIR/.build-output/DerivedData"
 APP_NAME="Youtube Live Studio.app"
 DEST="/Applications/$APP_NAME"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"
 
 mkdir -p "$DERIVED"
 
@@ -52,14 +53,42 @@ else
   touch "$DEST" || true
 fi
 
+# Remove stale LaunchServices registrations from build/temp locations.
+# These cause duplicate entries in Launchpad with the old/default icon.
+unregister_stale_app() {
+  local p="$1"
+  [ -n "$p" ] || return 0
+  [ "$p" = "$DEST" ] && return 0
+  "$LSREGISTER" -u -f "$p" >/dev/null 2>&1 || true
+}
+
+unregister_stale_app "$APP_SRC"
+unregister_stale_app "$TMP_DEST"
+for stale in \
+  "$HOME"/Library/Developer/Xcode/DerivedData/*/Build/Products/*/"$APP_NAME" \
+  "$HOME"/Library/Developer/Xcode/DerivedData/*/Index.noindex/Build/Products/*/"$APP_NAME" \
+  /private/tmp/ylsbuild*/Build/Products/*/"$APP_NAME" \
+  "$ROOT_DIR"/build/Build/Products/*/"$APP_NAME" \
+  "$ROOT_DIR"/.build-output/DerivedData/Build/Products/*/"$APP_NAME"; do
+  unregister_stale_app "$stale"
+done
+
 # Refresh icon/services cache best-effort
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"
+"$LSREGISTER" -gc >/dev/null 2>&1 || true
 "$LSREGISTER" -f -R /Applications >/dev/null 2>&1 || true
 "$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
 mdimport "$DEST" >/dev/null 2>&1 || true
+
+# Optional: reset Launchpad catalog layout when requested.
+# Usage: RESET_LAUNCHPAD=1 ./build
+if [ "${RESET_LAUNCHPAD:-0}" = "1" ]; then
+  echo "==> Resetting Launchpad catalog..."
+  defaults write com.apple.dock ResetLaunchPad -bool true
+fi
+
 killall Dock >/dev/null 2>&1 || true
 
 echo "==> Done."
 echo "App installed: $DEST"
 echo "Note: ffmpeg must exist at /usr/local/bin/ffmpeg."
-echo "Tip: if icon looks old, run: killall Dock"
+echo "Tip: if Launchpad still shows a duplicate, run: RESET_LAUNCHPAD=1 ./build"
