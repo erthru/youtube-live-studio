@@ -1,47 +1,80 @@
-# YouTube Live Studio (macOS, live-only)
+# YouTube Live Studio (macOS)
 
-A lightweight macOS (Apple Silicon) SwiftUI app focused only on **YouTube Live**:
+Simple macOS app (Apple Silicon) for **YouTube Live** only.
+
 - Sign in with Google (YouTube account)
-- Open a live room
-- Create a new broadcast (title/description/privacy/latency)
-- Get RTMPS ingest URL/key from YouTube API
-- Configure capture input/output settings
-- Go live / End stream
-
-> Status: **MVP in progress**. Google OAuth + YouTube Live API flow is wired. The RTMPS capture/encode streaming engine is still a placeholder.
+- Create a new broadcast
+- Select capture device + mic
+- Set layout/resolution/fps/bitrate
+- Go Live / End Stream (RTMPS to YouTube)
 
 ## Requirements
-- macOS 14+ (Apple Silicon)
-- Xcode 15/16+
-- A Google Cloud project with **YouTube Data API v3** enabled
 
-## Local setup
-1. Open `Youtube Live Studio.xcodeproj` in Xcode.
-2. In target **Youtube Live Studio** → **Signing & Capabilities**:
-   - Select your Team
-   - Keep **App Sandbox** enabled
-   - Ensure **Outgoing Connections (Client)**, **Camera**, **Audio Input** are enabled
-3. Create a Google OAuth client:
-   - Google Cloud Console → APIs & Services → Credentials
-   - Create OAuth client ID → **Desktop app**
-   - Enable **YouTube Data API v3**
-4. Configure local secrets (do not commit):
-   ```bash
-   cp "Youtube Live Studio/Secrets.example.plist" "Youtube Live Studio/Secrets.plist"
-   ```
-   Edit `Secrets.plist` and set:
-   - `GOOGLE_CLIENT_ID`
-   - `GOOGLE_CLIENT_SECRET` (if provided)
-5. In Xcode, add `Secrets.plist` to the app target (so it is bundled for local config), or keep it local as needed.
-6. Build and run (**⌘R**).
+- macOS 14+ (Apple Silicon)
+- Xcode (Command Line Tools / Xcodebuild)
+- [Homebrew](https://brew.sh)
+- `ffmpeg`
+- Google Cloud project (YouTube Data API v3 + OAuth)
+
+## Setup
+
+### 1. Install ffmpeg
+
+```bash
+brew install ffmpeg
+```
+
+### 2. Create local secrets file
+
+```bash
+cp "Youtube Live Studio/Secrets.example.plist" "Youtube Live Studio/Secrets.plist"
+```
+
+Then edit `Youtube Live Studio/Secrets.plist` and fill:
+
+- `GOOGLE_CLIENT_ID`
+- `GOOGLE_CLIENT_SECRET`
+
+> `Secrets.plist` is local only (gitignored). Do not commit it.
+
+### 3. Setup Google Cloud Console (YouTube API)
+
+1. Go to [Google Cloud Console](https://console.cloud.google.com/).
+2. Create/select a project.
+3. Enable **YouTube Data API v3**.
+4. Configure **OAuth consent screen**:
+   - User type: **External** (for personal testing)
+   - Add your Google account as a **Test user** (while app is in Testing mode)
+   - Add scopes needed for YouTube access (the app requests YouTube scope)
+5. Create OAuth credentials:
+   - **APIs & Services > Credentials > Create Credentials > OAuth client ID**
+   - Application type: **Desktop app**
+6. Copy the Desktop app **Client ID** and **Client Secret** into `Youtube Live Studio/Secrets.plist`.
+
+## Build & Install
+
+Run:
+
+```bash
+./build
+```
+
+This will build the app and copy it to:
+
+- `/Applications/Youtube Live Studio.app`
+
+(If needed, it may ask for your password to copy into `/Applications`.)
+
+## Run
+
+1. Open **Youtube Live Studio** from **Applications** (or Launchpad).
+2. Sign in with Google.
+3. Create a broadcast.
+4. Select video/audio input, settings, then click **Go Live**.
 
 ## Notes
-- **No secrets in git**: OAuth tokens are stored in macOS Keychain; `Secrets.plist` is gitignored.
-- **Public use ("anyone can log in")** requires the OAuth consent screen to be configured for external users. YouTube scopes may require Google verification before non-test users can sign in.
-- **Capture card**: 1080p60 UVC capture cards should appear as camera/audio devices via AVFoundation.
-- **Streaming engine (TODO)**: AVFoundation capture → H.264/AAC encode → RTMPS ingest (YouTube). This is the main remaining implementation.
 
-## Build
-```bash
-xcodebuild -project "Youtube Live Studio.xcodeproj" -scheme "Youtube Live Studio" -configuration Debug -destination 'platform=macOS' build CODE_SIGNING_ALLOWED=NO
-```
+- On first run, macOS may ask for **Camera** and **Microphone** permissions.
+- If Google sign-in is blocked, make sure your account is added as a **Test user** in the OAuth consent screen (when app is in Testing mode).
+- `ffmpeg` must be installed and available (Homebrew install is recommended).
+- The built app bundles your local `Secrets.plist`; do not share the built `.app` publicly.

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+SCHEME="Youtube Live Studio"
+PROJECT="Youtube Live Studio.xcodeproj"
+CONFIG="Release"
+DERIVED="$ROOT_DIR/build/DerivedData"
+APP_NAME="Youtube Live Studio.app"
+DEST="/Applications/$APP_NAME"
+
+echo "==> Building $SCHEME ($CONFIG)..."
+xcodebuild \
+  -project "$PROJECT" \
+  -scheme "$SCHEME" \
+  -configuration "$CONFIG" \
+  -derivedDataPath "$DERIVED" \
+  CODE_SIGNING_ALLOWED=NO \
+  build
+
+APP_SRC="$DERIVED/Build/Products/$CONFIG/$APP_NAME"
+if [ ! -d "$APP_SRC" ]; then
+  echo "Build output not found: $APP_SRC" >&2
+  exit 1
+fi
+
+echo "==> Installing to $DEST (may prompt for password)..."
+TMP_DEST="/tmp/${APP_NAME}.new"
+rm -rf "$TMP_DEST"
+ditto "$APP_SRC" "$TMP_DEST"
+
+if [ -d "$DEST" ] && [ ! -w "$DEST" ]; then
+  sudo rm -rf "$DEST"
+  sudo ditto "$TMP_DEST" "$DEST"
+  sudo xattr -dr com.apple.quarantine "$DEST" || true
+else
+  rm -rf "$DEST"
+  ditto "$TMP_DEST" "$DEST"
+  xattr -dr com.apple.quarantine "$DEST" || true
+fi
+
+echo "==> Done."
+echo "App installed: $DEST"
+echo "Note: ffmpeg must exist at /usr/local/bin/ffmpeg."
