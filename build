@@ -53,7 +53,10 @@ else
 fi
 
 # Refresh icon/services cache best-effort
-/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister"
+"$LSREGISTER" -f -R /Applications >/dev/null 2>&1 || true
+"$LSREGISTER" -f "$DEST" >/dev/null 2>&1 || true
+mdimport "$DEST" >/dev/null 2>&1 || true
 killall Dock >/dev/null 2>&1 || true
 
 echo "==> Done."
