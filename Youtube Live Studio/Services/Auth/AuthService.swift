@@ -127,8 +127,8 @@ final class AuthService: NSObject, ObservableObject {
         let state = PKCE.makeState()
 
         // Use a loopback redirect (Google desktop OAuth recommended).
-        let port = try LoopbackServer.availablePort()
-        let redirectURI = "http://127.0.0.1:\(port)\(GoogleOAuthConfig.redirectPath)"
+        let handle = try await LoopbackServer.start(expectedPath: GoogleOAuthConfig.redirectPath)
+        let redirectURI = handle.redirectURI
 
         var components = URLComponents(string: "https://accounts.google.com/o/oauth2/v2/auth")!
         components.queryItems = [
@@ -147,7 +147,7 @@ final class AuthService: NSObject, ObservableObject {
             throw NSError(domain: "AuthService", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to build auth URL."])
         }
 
-        let callbackURL = try await LoopbackServer.waitForCallback(port: port, expectedPath: GoogleOAuthConfig.redirectPath, openURL: authURL)
+        let callbackURL = try await LoopbackServer.waitForCallback(handle: handle, expectedPath: GoogleOAuthConfig.redirectPath, openURL: authURL)
 
         guard let cb = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false) else {
             throw NSError(domain: "AuthService", code: -2, userInfo: [NSLocalizedDescriptionKey: "Invalid OAuth callback."])

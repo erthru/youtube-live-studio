@@ -8,9 +8,16 @@ final class AppSession: ObservableObject {
     @Published var youtube = YouTubeLiveService()
     @Published var devices = DeviceManager()
     @Published var streaming = StreamingEngine()
+    @Published var preview = CapturePreviewManager()
 
     @Published var phase: StreamPhase = .idle
-    @Published var settings = StreamSettings()
+    @Published var settings = StreamSettings() {
+        didSet {
+            if oldValue.videoDeviceID != settings.videoDeviceID || oldValue.audioDeviceID != settings.audioDeviceID {
+                syncPreview()
+            }
+        }
+    }
     @Published var showCreateBroadcast = false
     @Published var lastError: String?
 
@@ -22,12 +29,33 @@ final class AppSession: ObservableObject {
             let token = try await auth.validAccessToken()
             try await youtube.loadChannel(accessToken: token)
             await devices.refresh()
-            // Per product decision: open live room and prompt to create a new broadcast.
+            autoSelectDevicesIfNeeded()
+            syncPreview()
+            // Per product decision: open live room and prompt for a new broadcast.
             showCreateBroadcast = true
             phase = .idle
         } catch {
             lastError = error.localizedDescription
             phase = .error
+        }
+    }
+
+    func syncPreview() {
+        preview.start(videoDeviceID: settings.videoDeviceID, audioDeviceID: settings.audioDeviceID)
+    }
+
+    func refreshDevices() async {
+        await devices.refresh()
+        autoSelectDevicesIfNeeded()
+        syncPreview()
+    }
+
+    private func autoSelectDevicesIfNeeded() {
+        if settings.videoDeviceID == nil || !devices.videoDevices.contains(where: { $0.id == settings.videoDeviceID }) {
+            settings.videoDeviceID = devices.videoDevices.first?.id
+        }
+        if settings.audioDeviceID == nil || !devices.audioDevices.contains(where: { $0.id == settings.audioDeviceID }) {
+            settings.audioDeviceID = devices.audioDevices.first?.id
         }
     }
 
@@ -46,7 +74,7 @@ final class AppSession: ObservableObject {
     }
 
     func goLive() async {
-        guard youtube.currentBroadcast != nil, youtube.currentStream != nil else {
+        guard youtube.currentBroadcast != nil, let stream = youtube.currentStream else {
             lastError = "Create a broadcast first."
             return
         }
@@ -54,15 +82,42 @@ final class AppSession: ObservableObject {
         phase = .starting
         do {
             let token = try await auth.validAccessToken()
-            // Start local encoder to the RTMPS ingest first, then transition the broadcast to live.
-            // (Encoder is currently a placeholder; YouTube API transition is real once OAuth is configured.)
-            try await streaming.start(stream: youtube.currentStream!, settings: settings)
+
+            let videoName = devices.videoDevices.first(where: { $0.id == settings.videoDeviceID })?.name
+            let audioName = devices.audioDevices.first(where: { $0.id == settings.audioDeviceID })?.name
+            guard videoName != nil else {
+                throw NSError(domain: "AppSession", code: 10, userInfo: [NSLocalizedDescriptionKey: "Select a capture card video input before going live."])
+            }
+
+            // Stop local preview to avoid capture-device conflicts with ffmpeg.
+            preview.stop()
+            try await Task.sleep(nanoseconds: 300_000_000)
+
+            // 1) Start local encoder to the RTMPS ingest.
+            try await streaming.start(stream: stream, settings: settings, videoDeviceName: videoName, audioDeviceName: audioName)
+
+            // 2) Wait for YouTube to receive ingest and the stream to become active.
+            streaming.setStatus("Waiting for YouTube ingest...")
+            let becameActive = try await youtube.waitForStreamActive(streamID: stream.id, accessToken: token, timeoutSeconds: 45)
+            if !becameActive {
+                throw NSError(domain: "AppSession", code: 11, userInfo: [NSLocalizedDescriptionKey: "YouTube did not receive the stream ingest yet. Check capture card/input and ffmpeg log, then try again."])
+            }
+
+            // 3) Transition broadcast to live (with safe handling for redundant/auto transitions).
+            streaming.setStatus("Transitioning YouTube broadcast...")
             try await youtube.transitionToLive(accessToken: token)
-            phase = .live
+            if youtube.currentBroadcast?.status.lowercased() == "testing" {
+                phase = .testing
+                streaming.setStatus("Testing (YouTube is transitioning)")
+            } else {
+                phase = .live
+                streaming.setStatus("Live")
+            }
         } catch {
             lastError = error.localizedDescription
             phase = .error
             await streaming.stop()
+            syncPreview()
         }
     }
 
@@ -77,6 +132,7 @@ final class AppSession: ObservableObject {
             lastError = error.localizedDescription
         }
         await streaming.stop()
+        syncPreview()
         phase = .ended
     }
 
@@ -87,6 +143,7 @@ final class AppSession: ObservableObject {
 
     func signOut() {
         Task { await streaming.stop() }
+        preview.stop()
         youtube.clearCurrent()
         auth.signOut()
         phase = .idle

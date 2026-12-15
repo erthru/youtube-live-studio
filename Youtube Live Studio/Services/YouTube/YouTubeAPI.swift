@@ -69,8 +69,8 @@ final class YouTubeAPI {
                 "selfDeclaredMadeForKids": false
             ],
             "contentDetails": [
-                "enableAutoStart": true,
-                "enableAutoStop": true,
+                "enableAutoStart": false,
+                "enableAutoStop": false,
                 "latencyPreference": latencyValue(draft.latency)
             ]
         ]
@@ -100,6 +100,37 @@ final class YouTubeAPI {
         return try decodeBroadcast(data)
     }
 
+    func getLiveBroadcast(id: String, accessToken: String) async throws -> LiveBroadcast {
+        var components = URLComponents(string: "\(base)/liveBroadcasts")!
+        components.queryItems = [
+            URLQueryItem(name: "part", value: "id,snippet,status,contentDetails"),
+            URLQueryItem(name: "id", value: id)
+        ]
+        let data = try await request(url: components.url!, method: "GET", accessToken: accessToken, body: nil)
+        let decoded = try JSONDecoder().decode(LiveBroadcastListResponse.self, from: data)
+        guard let item = decoded.items.first else {
+            throw YouTubeAPIError.missing("broadcast \(id)")
+        }
+        return decodeBroadcastItem(item)
+    }
+
+    func getLiveStreamStatus(id: String, accessToken: String) async throws -> LiveStreamStatusInfo {
+        var components = URLComponents(string: "\(base)/liveStreams")!
+        components.queryItems = [
+            URLQueryItem(name: "part", value: "status"),
+            URLQueryItem(name: "id", value: id)
+        ]
+        let data = try await request(url: components.url!, method: "GET", accessToken: accessToken, body: nil)
+        let decoded = try JSONDecoder().decode(LiveStreamListResponse.self, from: data)
+        guard let item = decoded.items.first else {
+            throw YouTubeAPIError.missing("liveStream \(id)")
+        }
+        return LiveStreamStatusInfo(
+            streamStatus: item.status?.streamStatus ?? "unknown",
+            healthStatus: item.status?.healthStatus?.status
+        )
+    }
+
     // MARK: - Helpers
 
     private func request(url: URL, method: String, accessToken: String, body: [String: Any]?) async throws -> Data {
@@ -119,7 +150,9 @@ final class YouTubeAPI {
             let bodyText = String(data: data, encoding: .utf8) ?? "<non-utf8 body>"
             // Try to extract a readable Google API error message.
             if let apiErr = try? JSONDecoder().decode(GoogleAPIErrorEnvelope.self, from: data) {
-                throw YouTubeAPIError.http(status: http.statusCode, body: apiErr.error.message)
+                let reason = apiErr.error.errors?.first?.reason
+                let msg = reason != nil ? "\(apiErr.error.message) (reason: \(reason!))" : apiErr.error.message
+                throw YouTubeAPIError.http(status: http.statusCode, body: msg)
             }
             throw YouTubeAPIError.http(status: http.statusCode, body: bodyText)
         }
@@ -128,6 +161,10 @@ final class YouTubeAPI {
 
     private func decodeBroadcast(_ data: Data) throws -> LiveBroadcast {
         let decoded = try JSONDecoder().decode(LiveBroadcastResponse.self, from: data)
+        return decodeBroadcastItem(decoded)
+    }
+
+    private func decodeBroadcastItem(_ decoded: LiveBroadcastResponse) -> LiveBroadcast {
         let privacy = BroadcastPrivacy(rawValue: decoded.status?.privacyStatus ?? "private") ?? .private_
         return LiveBroadcast(
             id: decoded.id,
@@ -172,6 +209,10 @@ private struct IngestionInfo: Decodable {
     let streamName: String
 }
 
+private struct LiveBroadcastListResponse: Decodable {
+    let items: [LiveBroadcastResponse]
+}
+
 private struct LiveBroadcastResponse: Decodable {
     let id: String
     let snippet: BroadcastSnippet?
@@ -186,9 +227,33 @@ private struct BroadcastStatus: Decodable {
     let lifeCycleStatus: String?
 }
 
+private struct LiveStreamListResponse: Decodable {
+    let items: [LiveStreamStatusItem]
+}
+private struct LiveStreamStatusItem: Decodable {
+    let status: LiveStreamStatus?
+}
+private struct LiveStreamStatus: Decodable {
+    let streamStatus: String?
+    let healthStatus: LiveStreamHealthStatus?
+}
+private struct LiveStreamHealthStatus: Decodable {
+    let status: String?
+}
+
+struct LiveStreamStatusInfo {
+    let streamStatus: String
+    let healthStatus: String?
+}
+
 private struct GoogleAPIErrorEnvelope: Decodable {
     let error: GoogleAPIErrorBody
 }
 private struct GoogleAPIErrorBody: Decodable {
     let message: String
+    let errors: [GoogleAPIErrorReason]?
+}
+private struct GoogleAPIErrorReason: Decodable {
+    let reason: String?
+    let message: String?
 }

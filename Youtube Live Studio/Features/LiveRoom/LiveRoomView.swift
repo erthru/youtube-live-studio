@@ -9,29 +9,30 @@ struct LiveRoomView: View {
             Divider()
             HSplitView {
                 previewPane
-                    .frame(minWidth: 520, minHeight: 420)
+                    .frame(minWidth: 560, minHeight: 420)
                 settingsPane
-                    .frame(width: 340)
+                    .frame(width: 360)
             }
             Divider()
             footer
         }
-        .frame(minWidth: 980, minHeight: 680)
+        .frame(minWidth: 1040, minHeight: 720)
         .sheet(isPresented: $session.showCreateBroadcast) {
             CreateBroadcastSheet()
                 .environmentObject(session)
                 .interactiveDismissDisabled(session.isLive)
         }
         .task {
-            // When logged in, ensure we have a channel and prompt for a new broadcast.
             if session.auth.isSignedIn && session.youtube.currentBroadcast == nil && session.phase == .idle {
                 await session.onSignedIn()
+            } else {
+                await session.refreshDevices()
             }
         }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(session.youtube.currentBroadcast?.title ?? "Live Room")
                     .font(.title3.weight(.semibold))
@@ -42,16 +43,24 @@ struct LiveRoomView: View {
 
             Spacer()
 
-            statusBadge
-
-            Button("New Broadcast") {
-                session.prepareNewBroadcast()
+            Picker("Layout", selection: Binding(
+                get: { session.settings.layout },
+                set: { newLayout in session.settings.applyLayout(newLayout) }
+            )) {
+                ForEach(LayoutMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
             }
+            .pickerStyle(.segmented)
+            .frame(width: 220)
             .disabled(session.isLive)
 
-            Button("Sign Out") {
-                session.signOut()
-            }
+            statusBadge
+
+            Button("New Broadcast") { session.prepareNewBroadcast() }
+                .disabled(session.isLive)
+
+            Button("Sign Out") { session.signOut() }
         }
         .padding(16)
     }
@@ -77,30 +86,122 @@ struct LiveRoomView: View {
     }
 
     private var previewPane: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(.black.opacity(0.85))
-            VStack(spacing: 10) {
-                Image(systemName: "video.fill")
-                    .font(.system(size: 36))
-                    .foregroundStyle(.gray)
-                Text("Capture preview")
+        VStack(spacing: 10) {
+            HStack {
+                Text("Preview")
                     .font(.headline)
-                    .foregroundStyle(.white)
-                Text(previewSubtitle)
+                Spacer()
+                Text("\(session.settings.layout.aspectLabel) • \(session.settings.resolutionLabel)")
                     .font(.caption)
-                    .foregroundStyle(.gray)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
+                    .foregroundStyle(.secondary)
             }
+            .padding(.horizontal, 4)
+
+            GeometryReader { geo in
+                let aspect = session.settings.aspectRatio
+                let maxW = geo.size.width
+                let maxH = geo.size.height
+                let fitW = min(maxW, maxH * aspect)
+                let fitH = fitW / aspect
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12).fill(.black)
+
+                    if session.settings.videoDeviceID != nil {
+                        CapturePreviewView(
+                            session: session.preview.session,
+                            rotation: session.settings.rotation,
+                            flipHorizontal: session.settings.flipHorizontal,
+                            flipVertical: session.settings.flipVertical
+                        )
+                        .frame(width: fitW, height: fitH)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    } else {
+                        VStack(spacing: 10) {
+                            Image(systemName: "video.slash")
+                                .font(.system(size: 36))
+                                .foregroundStyle(.gray)
+                            Text("Select a capture card to preview")
+                                .foregroundStyle(.gray)
+                        }
+                    }
+
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Text(previewOverlayText)
+                                .font(.caption2.monospaced())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.55))
+                                .foregroundStyle(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            Spacer()
+                        }
+                        .padding(10)
+                    }
+                }
+                .frame(width: fitW, height: fitH)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            audioMeter
         }
         .padding(16)
     }
 
-    private var previewSubtitle: String {
-        let cam = session.settings.videoDeviceID ?? "No capture card selected"
-        let mic = session.settings.audioDeviceID ?? "No audio input selected"
-        return "Video: \(cam)\nAudio: \(mic)\n\(session.streaming.stats.status)"
+    private var audioMeter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Toggle("Monitor audio (hear yourself)", isOn: Binding(
+                    get: { session.preview.monitorAudioEnabled },
+                    set: { session.preview.setMonitorAudioEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+                Spacer()
+                Text("\(Int(session.preview.audioLevel * 100))%")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 4).fill(Color.gray.opacity(0.2))
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(audioColor)
+                        .frame(width: max(2, geo.size.width * session.preview.audioLevel))
+                    HStack(spacing: 0) {
+                        ForEach(0..<10, id: \.self) { i in
+                            Rectangle().fill(Color.black.opacity(i == 7 || i == 9 ? 0.25 : 0.08))
+                                .frame(width: 1)
+                            if i < 9 { Spacer(minLength: 0) }
+                        }
+                    }
+                }
+            }
+            .frame(height: 12)
+            .animation(.linear(duration: 0.08), value: session.preview.audioLevel)
+
+            Text("Meter shows input level. Monitoring is off by default (turn on to hear your mic/capture audio).")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private var audioColor: Color {
+        let level = session.preview.audioLevel
+        if level > 0.85 { return .red }
+        if level > 0.65 { return .orange }
+        return .green
+    }
+
+    private var previewOverlayText: String {
+        let cam = session.devices.videoDevices.first(where: { $0.id == session.settings.videoDeviceID })?.name ?? "No video"
+        let mic = session.devices.audioDevices.first(where: { $0.id == session.settings.audioDeviceID })?.name ?? "No audio"
+        let s = session.streaming.stats
+        return "\(cam) | \(mic) | \(session.settings.resolutionLabel)@\(session.settings.fps) | \(s.status)"
     }
 
     private var settingsPane: some View {
@@ -126,22 +227,45 @@ struct LiveRoomView: View {
                     }
                 }
 
-                HStack {
-                    Text("Resolution")
-                    Spacer()
-                    Text("1920 x 1080")
-                        .foregroundStyle(.secondary)
+                Button("Refresh Devices") {
+                    Task { await session.refreshDevices() }
                 }
-                HStack {
-                    Text("Frame rate")
-                    Spacer()
-                    Text("60 fps")
-                        .foregroundStyle(.secondary)
+            }
+
+            Section("Video Settings") {
+                Picker("Resolution", selection: Binding(
+                    get: { session.settings.resolutionLabel },
+                    set: { newValue in
+                        let options = session.settings.layout == .horizontal ? ResolutionOption.horizontal : ResolutionOption.vertical
+                        if let opt = options.first(where: { $0.label == newValue }) {
+                            session.settings.width = opt.width
+                            session.settings.height = opt.height
+                        }
+                    }
+                )) {
+                    let options = session.settings.layout == .horizontal ? ResolutionOption.horizontal : ResolutionOption.vertical
+                    ForEach(options) { opt in
+                        Text(opt.label).tag(opt.label)
+                    }
                 }
 
-                Button("Refresh Devices") {
-                    Task { await session.devices.refresh() }
+                Picker("Frame rate", selection: $session.settings.fps) {
+                    Text("30 fps").tag(30)
+                    Text("60 fps").tag(60)
                 }
+
+                Picker("Rotation", selection: $session.settings.rotation) {
+                    ForEach(RotationOption.allCases) { r in
+                        Text(r.label).tag(r)
+                    }
+                }
+
+                Toggle("Flip Horizontal", isOn: $session.settings.flipHorizontal)
+                Toggle("Flip Vertical", isOn: $session.settings.flipVertical)
+
+                Text("Rotation/flip applies to preview and ffmpeg output. 16:9 rotated 90° becomes 9:16 (no auto-crop).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Output (RTMPS)") {
@@ -178,10 +302,22 @@ struct LiveRoomView: View {
                 }
             }
 
-            Section("Notes") {
-                Text("Capture card input: 1080p60 (Apple Silicon). YouTube control and RTMPS encoder wiring are next.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section("Status") {
+                LabeledContent("Encoder") { Text(session.streaming.stats.status).font(.caption).foregroundStyle(.secondary) }
+                LabeledContent("FPS / Bitrate") { Text("\(Int(session.streaming.stats.fps)) fps / \(Int(session.streaming.stats.bitrateKbps)) kbps").font(.caption).foregroundStyle(.secondary) }
+                if !session.streaming.stats.logLine.isEmpty {
+                    Text(session.streaming.stats.logLine)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                }
+                if let err = session.streaming.lastError {
+                    Text(err).font(.caption2).foregroundStyle(.red).textSelection(.enabled)
+                }
+                if let err = session.preview.lastError {
+                    Text(err).font(.caption2).foregroundStyle(.red).textSelection(.enabled)
+                }
             }
         }
         .formStyle(.grouped)
@@ -197,6 +333,7 @@ struct LiveRoomView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .textSelection(.enabled)
             } else {
                 Text(footerStatus)
                     .font(.caption)
@@ -206,18 +343,15 @@ struct LiveRoomView: View {
             Spacer()
 
             if session.isLive {
-                Button("End Stream") {
-                    Task { await session.endStream() }
-                }
-                .buttonStyle(.bordered)
-                .tint(.red)
+                Button("End Stream") { Task { await session.endStream() } }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(session.phase == .stopping)
             } else {
-                Button("Go Live") {
-                    Task { await session.goLive() }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .disabled(session.youtube.currentBroadcast == nil || session.phase == .creating)
+                Button("Go Live") { Task { await session.goLive() } }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(session.youtube.currentBroadcast == nil || session.phase == .creating || session.phase == .starting)
             }
         }
         .padding(16)
@@ -226,11 +360,13 @@ struct LiveRoomView: View {
     private var footerStatus: String {
         switch session.phase {
         case .idle:
-            return "Sign-in flow is in place. Click New Broadcast to create a live room broadcast."
+            return "Create a new broadcast, select capture card/audio, pick layout, then Go Live."
         case .ready:
             return "Broadcast ready. Configure input/output, then Go Live."
+        case .starting:
+            return "Starting encoder and waiting for YouTube ingest..."
         case .live:
-            return "Live. Streaming engine is currently a placeholder until RTMPS encoder is wired."
+            return "Live. ffmpeg is sending RTMPS ingest to YouTube."
         case .ended:
             return "Stream ended. Create a new broadcast for the next session."
         default:
