@@ -30,14 +30,19 @@ enum VideoTransform {
         if settings.flipHorizontal { filters.append("hflip") }
         if settings.flipVertical { filters.append("vflip") }
 
-        // 3) User scale (zoom) after rotation, keep aspect, then pad to output canvas.
-        let zoom = max(0.5, min(2.0, settings.scale))
+        // 3) Fit into canvas, then apply user zoom/position (OBS-like move/resize on black canvas).
         let outW = settings.width
         let outH = settings.height
-        let scaledW = max(2, Int(Double(outW) * zoom))
-        let scaledH = max(2, Int(Double(outH) * zoom))
-        filters.append("scale=\(scaledW):\(scaledH):force_original_aspect_ratio=decrease")
-        filters.append("pad=\(outW):\(outH):(ow-iw)/2+(ow*\(fmt(settings.offsetX))):(oh-ih)/2+(oh*\(fmt(settings.offsetY))):black")
+        let zoom = max(0.2, min(3.0, settings.scale))
+        // Fit source into output canvas first.
+        filters.append("scale=\(outW):\(outH):force_original_aspect_ratio=decrease")
+        // Apply zoom by scaling around center, then position on a black canvas.
+        let zW = max(2, Int((Double(outW) * zoom).rounded()))
+        let zH = max(2, Int((Double(outH) * zoom).rounded()))
+        filters.append("scale=\(zW):\(zH)")
+        let xExpr = "(\(outW)-iw)/2+(\(outW)*\(fmt(settings.offsetX)))"
+        let yExpr = "(\(outH)-ih)/2+(\(outH)*\(fmt(settings.offsetY)))"
+        filters.append("pad=\(outW):\(outH):\(xExpr):\(yExpr):black")
         filters.append("format=yuv420p")
 
         return filters.joined(separator: ",")

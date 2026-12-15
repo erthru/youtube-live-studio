@@ -89,10 +89,8 @@ final class AppSession: ObservableObject {
                 throw NSError(domain: "AppSession", code: 10, userInfo: [NSLocalizedDescriptionKey: "Select a capture card video input before going live."])
             }
 
-            // Stop local preview to avoid capture-device conflicts with ffmpeg.
-            preview.stop()
-            try await Task.sleep(nanoseconds: 300_000_000)
-
+            // Keep preview running where possible. If ffmpeg fails to open the same device,
+            // the error will be shown (some devices can't be shared).
             // 1) Start local encoder to the RTMPS ingest.
             try await streaming.start(stream: stream, settings: settings, videoDeviceName: videoName, audioDeviceName: audioName)
 
@@ -119,7 +117,6 @@ final class AppSession: ObservableObject {
             lastError = error.localizedDescription
             phase = .error
             await streaming.stop()
-            syncPreview()
         }
     }
 
@@ -134,7 +131,6 @@ final class AppSession: ObservableObject {
             lastError = error.localizedDescription
         }
         await streaming.stop()
-        syncPreview()
         phase = .ended
     }
 

@@ -45,11 +45,9 @@ final class StreamingEngine: ObservableObject {
         let fps = max(1, settings.fps)
         let outW = settings.width
         let outH = settings.height
-        let isQuarterTurn = (settings.rotation == .deg90 || settings.rotation == .deg270)
-        let preferredW = isQuarterTurn ? outH : outW
-        let preferredH = isQuarterTurn ? outW : outH
-        // Pick an actual capture mode supported by the selected device (fixes webcam 1080p60 errors).
-        let mode = devicesBestCaptureMode(deviceID: settings.videoDeviceID, preferredWidth: preferredW, preferredHeight: preferredH, preferredFPS: fps)
+        // For streaming, capture at a supported source mode (webcams often only 720p30).
+        // Default to 1280x720 landscape for compatibility; output canvas/layout controls final size.
+        let mode = devicesBestCaptureMode(deviceID: settings.videoDeviceID, preferredWidth: 1280, preferredHeight: 720, preferredFPS: fps)
         let captureW = mode.width
         let captureH = mode.height
         let captureFPS = mode.fps

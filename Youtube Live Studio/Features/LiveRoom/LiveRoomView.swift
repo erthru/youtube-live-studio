@@ -2,7 +2,19 @@ import SwiftUI
 
 struct LiveRoomView: View {
     @EnvironmentObject private var session: AppSession
-    @State private var dragStartOffset: CGSize = .zero
+    @State private var moveStartOffset: CGSize = .zero
+    @State private var resizeStartScale: Double = 1.0
+    @State private var cropStart: CropState = .init()
+    @State private var activeDrag: DragKind?
+
+    enum DragKind { case move, resize, cropLeft, cropRight, cropTop, cropBottom, cropTL, cropTR, cropBL, cropBR }
+
+    struct CropState {
+        var centerX: Double = 0.5
+        var centerY: Double = 0.5
+        var width: Double = 1.0
+        var height: Double = 1.0
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,7 +101,7 @@ struct LiveRoomView: View {
     private var previewPane: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("Preview")
+                Text("Canvas")
                     .font(.headline)
                 Spacer()
                 Text("\(session.settings.layout.aspectLabel) • \(session.settings.resolutionLabel)")
@@ -100,87 +112,203 @@ struct LiveRoomView: View {
 
             GeometryReader { geo in
                 let aspect = session.settings.aspectRatio
-                let maxW = geo.size.width
-                let maxH = geo.size.height
-                let fitW = min(maxW, maxH * aspect)
+                let fitW = min(geo.size.width, geo.size.height * aspect)
                 let fitH = fitW / aspect
 
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12).fill(.black)
-
+                    Rectangle().fill(.black)
                     if session.settings.videoDeviceID != nil {
-                        CapturePreviewView(
-                            session: session.preview.session,
-                            rotation: session.settings.rotation,
-                            flipHorizontal: session.settings.flipHorizontal,
-                            flipVertical: session.settings.flipVertical,
-                            scale: session.settings.scale,
-                            offsetX: session.settings.offsetX,
-                            offsetY: session.settings.offsetY
-                        )
-                        .frame(width: fitW, height: fitH)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                        .gesture(
-                            DragGesture()
-                                .onChanged { value in
-                                    let dx = Double(value.translation.width / max(1, fitW))
-                                    let dy = Double(value.translation.height / max(1, fitH))
-                                    session.settings.offsetX = max(-1.5, min(1.5, Double(dragStartOffset.width) + dx))
-                                    session.settings.offsetY = max(-1.5, min(1.5, Double(dragStartOffset.height) + dy))
-                                }
-                                .onEnded { _ in
-                                    dragStartOffset = CGSize(width: session.settings.offsetX, height: session.settings.offsetY)
-                                }
-                        )
-                        .onAppear {
-                            dragStartOffset = CGSize(width: session.settings.offsetX, height: session.settings.offsetY)
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            HStack(spacing: 8) {
-                                Button("Reset") { session.settings.resetTransform() }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
-                            .padding(8)
-                        }
+                        sourceLayer(canvasW: fitW, canvasH: fitH)
                     } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "video.slash")
-                                .font(.system(size: 36))
-                                .foregroundStyle(.gray)
-                            Text("Select a capture card to preview")
-                                .foregroundStyle(.gray)
-                        }
-                    }
-
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Text(previewOverlayText)
-                                .font(.caption2.monospaced())
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(.black.opacity(0.55))
-                                .foregroundStyle(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                            Spacer()
-                        }
-                        .padding(10)
+                        Text("Select a capture card to preview")
+                            .foregroundStyle(.gray)
                     }
                 }
                 .frame(width: fitW, height: fitH)
+                .clipped()
+                .overlay(alignment: .topLeading) {
+                    Text("Drag inside green box = move • white corner = resize • yellow handles = crop")
+                        .font(.caption2)
+                        .padding(6)
+                        .background(.black.opacity(0.45))
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
+            Text("Black canvas (OBS-like). Crop/transform applies to stream output.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
         }
         .padding(16)
     }
 
-    private var previewOverlayText: String {
-        let cam = session.devices.videoDevices.first(where: { $0.id == session.settings.videoDeviceID })?.name ?? "No video"
-        let mic = session.devices.audioDevices.first(where: { $0.id == session.settings.audioDeviceID })?.name ?? "No audio"
-        let s = session.streaming.stats
-        return "\(cam) | \(mic) | \(session.settings.resolutionLabel)@\(session.settings.fps) | \(s.status)"
+    @ViewBuilder
+    private func sourceLayer(canvasW: CGFloat, canvasH: CGFloat) -> some View {
+        let sourceAspect = sourceAspectRatio()
+        let baseW = min(canvasW, canvasH * sourceAspect)
+        let baseH = baseW / sourceAspect
+        let w = baseW * session.settings.scale
+        let h = baseH * session.settings.scale
+        let x = (canvasW - w) / 2 + CGFloat(session.settings.offsetX) * canvasW
+        let y = (canvasH - h) / 2 + CGFloat(session.settings.offsetY) * canvasH
+
+        let cropW = CGFloat(session.settings.cropWidth) * w
+        let cropH = CGFloat(session.settings.cropHeight) * h
+        let cropX = CGFloat(session.settings.cropCenterX - session.settings.cropWidth / 2) * w
+        let cropY = CGFloat(session.settings.cropCenterY - session.settings.cropHeight / 2) * h
+
+        ZStack(alignment: .topLeading) {
+            // Single preview layer (avoid duplicate AVCaptureVideoPreviewLayer glitches)
+            CapturePreviewView(
+                session: session.preview.session,
+                rotation: session.settings.rotation,
+                flipHorizontal: session.settings.flipHorizontal,
+                flipVertical: session.settings.flipVertical
+            )
+            .frame(width: w, height: h)
+
+            // Dim outside crop area
+            CropOverlay(cropRect: CGRect(x: cropX, y: cropY, width: cropW, height: cropH), size: CGSize(width: w, height: h))
+                .frame(width: w, height: h)
+                .allowsHitTesting(false)
+
+            // Crop border
+            Rectangle()
+                .stroke(Color.green, lineWidth: 2)
+                .frame(width: cropW, height: cropH)
+                .offset(x: cropX, y: cropY)
+                .allowsHitTesting(false)
+
+            // Move handle (inside crop box)
+            Color.white.opacity(0.001)
+                .frame(width: max(24, cropW - 28), height: max(24, cropH - 28))
+                .offset(x: cropX + 14, y: cropY + 14)
+                .contentShape(Rectangle())
+                .gesture(moveGesture(canvasW: canvasW, canvasH: canvasH))
+
+            // Resize handle (bottom-right of crop box)
+            handle(color: .white, size: 16)
+                .offset(x: cropX + cropW - 8, y: cropY + cropH - 8)
+                .highPriorityGesture(resizeGesture())
+
+            // Crop handles (edges + corners)
+            handle(color: .yellow, size: 14).offset(x: cropX + cropW/2 - 7, y: cropY - 7)
+                .highPriorityGesture(cropGesture(kind: .cropTop, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX + cropW/2 - 7, y: cropY + cropH - 7)
+                .highPriorityGesture(cropGesture(kind: .cropBottom, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX - 7, y: cropY + cropH/2 - 7)
+                .highPriorityGesture(cropGesture(kind: .cropLeft, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX + cropW - 7, y: cropY + cropH/2 - 7)
+                .highPriorityGesture(cropGesture(kind: .cropRight, sourceW: w, sourceH: h))
+
+            handle(color: .yellow, size: 14).offset(x: cropX - 7, y: cropY - 7)
+                .highPriorityGesture(cropGesture(kind: .cropTL, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX + cropW - 7, y: cropY - 7)
+                .highPriorityGesture(cropGesture(kind: .cropTR, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX - 7, y: cropY + cropH - 7)
+                .highPriorityGesture(cropGesture(kind: .cropBL, sourceW: w, sourceH: h))
+            handle(color: .yellow, size: 14).offset(x: cropX + cropW - 7, y: cropY + cropH - 7)
+                .highPriorityGesture(cropGesture(kind: .cropBR, sourceW: w, sourceH: h))
+        }
+        .frame(width: w, height: h, alignment: .topLeading)
+        .position(x: x + w / 2, y: y + h / 2)
+    }
+
+    private func handle(color: Color, size: CGFloat) -> some View {
+        Rectangle()
+            .fill(color)
+            .frame(width: size, height: size)
+            .overlay(Rectangle().stroke(Color.black.opacity(0.7), lineWidth: 1))
+            .contentShape(Rectangle())
+    }
+
+    private func moveGesture(canvasW: CGFloat, canvasH: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if activeDrag == nil {
+                    activeDrag = .move
+                    moveStartOffset = CGSize(width: session.settings.offsetX, height: session.settings.offsetY)
+                }
+                guard activeDrag == .move else { return }
+                let dx = Double(value.translation.width / max(1, canvasW))
+                let dy = Double(value.translation.height / max(1, canvasH))
+                session.settings.offsetX = clamp(Double(moveStartOffset.width) + dx, -2.0, 2.0)
+                session.settings.offsetY = clamp(Double(moveStartOffset.height) + dy, -2.0, 2.0)
+            }
+            .onEnded { _ in if activeDrag == .move { activeDrag = nil } }
+    }
+
+    private func resizeGesture() -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if activeDrag == nil {
+                    activeDrag = .resize
+                    resizeStartScale = session.settings.scale
+                }
+                guard activeDrag == .resize else { return }
+                // Smooth: 300px drag ~= +1.0 scale
+                let delta = Double((value.translation.width + value.translation.height) / 600.0)
+                session.settings.scale = clamp(resizeStartScale + delta, 0.2, 3.0)
+            }
+            .onEnded { _ in if activeDrag == .resize { activeDrag = nil } }
+    }
+
+    private func cropGesture(kind: DragKind, sourceW: CGFloat, sourceH: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if activeDrag == nil {
+                    activeDrag = kind
+                    cropStart = CropState(centerX: session.settings.cropCenterX, centerY: session.settings.cropCenterY, width: session.settings.cropWidth, height: session.settings.cropHeight)
+                }
+                guard activeDrag == kind else { return }
+                let dx = Double(value.translation.width / max(1, sourceW))
+                let dy = Double(value.translation.height / max(1, sourceH))
+                var left = cropStart.centerX - cropStart.width / 2
+                var right = cropStart.centerX + cropStart.width / 2
+                var top = cropStart.centerY - cropStart.height / 2
+                var bottom = cropStart.centerY + cropStart.height / 2
+                let minSize = 0.15
+                switch kind {
+                case .cropLeft: left = clamp(left + dx, 0.0, right - minSize)
+                case .cropRight: right = clamp(right + dx, left + minSize, 1.0)
+                case .cropTop: top = clamp(top + dy, 0.0, bottom - minSize)
+                case .cropBottom: bottom = clamp(bottom + dy, top + minSize, 1.0)
+                case .cropTL:
+                    left = clamp(left + dx, 0.0, right - minSize)
+                    top = clamp(top + dy, 0.0, bottom - minSize)
+                case .cropTR:
+                    right = clamp(right + dx, left + minSize, 1.0)
+                    top = clamp(top + dy, 0.0, bottom - minSize)
+                case .cropBL:
+                    left = clamp(left + dx, 0.0, right - minSize)
+                    bottom = clamp(bottom + dy, top + minSize, 1.0)
+                case .cropBR:
+                    right = clamp(right + dx, left + minSize, 1.0)
+                    bottom = clamp(bottom + dy, top + minSize, 1.0)
+                default: break
+                }
+                session.settings.cropWidth = clamp(right - left, minSize, 1.0)
+                session.settings.cropHeight = clamp(bottom - top, minSize, 1.0)
+                session.settings.cropCenterX = left + session.settings.cropWidth / 2
+                session.settings.cropCenterY = top + session.settings.cropHeight / 2
+            }
+            .onEnded { _ in if activeDrag == kind { activeDrag = nil } }
+    }
+
+    private func clamp(_ v: Double, _ minV: Double, _ maxV: Double) -> Double {
+        min(max(v, minV), maxV)
+    }
+
+    private func sourceAspectRatio() -> CGFloat {
+        let base: CGFloat = 16.0 / 9.0
+        switch session.settings.rotation {
+        case .deg90, .deg270: return 1.0 / base
+        case .deg0, .deg180: return base
+        }
     }
 
     private var settingsPane: some View {
@@ -247,21 +375,9 @@ struct LiveRoomView: View {
                 Toggle("Flip Horizontal", isOn: $session.settings.flipHorizontal)
                 Toggle("Flip Vertical", isOn: $session.settings.flipVertical)
 
-                VStack(alignment: .leading) {
-                    Text("Zoom: \(String(format: "%.2f", session.settings.scale))x")
-                    Slider(value: $session.settings.scale, in: 0.5...2.5)
-                }
-                VStack(alignment: .leading) {
-                    Text("Crop width: \(Int(session.settings.cropWidth * 100))%")
-                    Slider(value: $session.settings.cropWidth, in: 0.3...1.0)
-                }
-                VStack(alignment: .leading) {
-                    Text("Crop height: \(Int(session.settings.cropHeight * 100))%")
-                    Slider(value: $session.settings.cropHeight, in: 0.3...1.0)
-                }
-                Button("Reset position/crop") { session.settings.resetTransform() }
+                Button("Reset position/size/crop") { session.settings.resetTransform() }
 
-                Text("Drag preview to reposition. Rotate 90° turns 16:9 into 9:16 (no auto-crop).")
+                Text("Move: drag inside green box. Resize: white corner. Crop: yellow handles. 90° turns 16:9 into 9:16 (no auto-crop).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -370,5 +486,21 @@ struct LiveRoomView: View {
         default:
             return session.phase.rawValue
         }
+    }
+}
+
+private struct CropOverlay: View {
+    let cropRect: CGRect
+    let size: CGSize
+
+    var body: some View {
+        Canvas { context, _ in
+            let full = CGRect(origin: .zero, size: size)
+            context.fill(Path(full), with: .color(.black.opacity(0.45)))
+            context.blendMode = .clear
+            context.fill(Path(cropRect), with: .color(.black))
+        }
+        .compositingGroup()
+        .allowsHitTesting(false)
     }
 }
