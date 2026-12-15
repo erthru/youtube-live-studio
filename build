@@ -7,9 +7,18 @@ cd "$ROOT_DIR"
 SCHEME="Youtube Live Studio"
 PROJECT="Youtube Live Studio.xcodeproj"
 CONFIG="Release"
-DERIVED="$ROOT_DIR/build/DerivedData"
+DERIVED="$ROOT_DIR/.build-output/DerivedData"
 APP_NAME="Youtube Live Studio.app"
 DEST="/Applications/$APP_NAME"
+
+mkdir -p "$DERIVED"
+
+# Default: unsigned local build (easy). For a stable signature (avoids repeated Keychain prompts),
+# run: SIGN=1 ./build   (requires a signing Team set in Xcode/project).
+CODE_SIGN_ARGS=(CODE_SIGNING_ALLOWED=NO)
+if [ "${SIGN:-0}" = "1" ]; then
+  CODE_SIGN_ARGS=(CODE_SIGNING_ALLOWED=YES)
+fi
 
 echo "==> Building $SCHEME ($CONFIG)..."
 xcodebuild \
@@ -17,7 +26,7 @@ xcodebuild \
   -scheme "$SCHEME" \
   -configuration "$CONFIG" \
   -derivedDataPath "$DERIVED" \
-  CODE_SIGNING_ALLOWED=NO \
+  "${CODE_SIGN_ARGS[@]}" \
   build
 
 APP_SRC="$DERIVED/Build/Products/$CONFIG/$APP_NAME"
@@ -35,12 +44,19 @@ if [ -d "$DEST" ] && [ ! -w "$DEST" ]; then
   sudo rm -rf "$DEST"
   sudo ditto "$TMP_DEST" "$DEST"
   sudo xattr -dr com.apple.quarantine "$DEST" || true
+  sudo touch "$DEST" || true
 else
   rm -rf "$DEST"
   ditto "$TMP_DEST" "$DEST"
   xattr -dr com.apple.quarantine "$DEST" || true
+  touch "$DEST" || true
 fi
+
+# Refresh icon/services cache best-effort
+/System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister -f "$DEST" >/dev/null 2>&1 || true
+killall Dock >/dev/null 2>&1 || true
 
 echo "==> Done."
 echo "App installed: $DEST"
 echo "Note: ffmpeg must exist at /usr/local/bin/ffmpeg."
+echo "Tip: if icon looks old, run: killall Dock"

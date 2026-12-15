@@ -9,3 +9,6 @@ DerivedData/
 # Local secrets (OAuth client config) - DO NOT COMMIT
 Youtube Live Studio/Secrets.plist
 Secrets.plist
+
+# Local build output
+.build-output/
