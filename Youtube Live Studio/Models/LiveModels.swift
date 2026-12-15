@@ -136,6 +136,17 @@ struct StreamSettings: Equatable {
     var flipHorizontal: Bool = false
     var flipVertical: Bool = false
 
+    // UI source transform (applied to preview and ffmpeg output)
+    // Crop is normalized to the source frame (before rotation): 0...1
+    var cropCenterX: Double = 0.5
+    var cropCenterY: Double = 0.5
+    var cropWidth: Double = 1.0
+    var cropHeight: Double = 1.0
+    // Scale/position after crop+rotation, in output-canvas space
+    var scale: Double = 1.0
+    var offsetX: Double = 0.0
+    var offsetY: Double = 0.0
+
     var aspectRatio: CGFloat { CGFloat(width) / CGFloat(max(1, height)) }
     var resolutionLabel: String { "\(width)x\(height)" }
 
@@ -147,5 +158,10 @@ struct StreamSettings: Equatable {
             width = first.width
             height = first.height
         }
+    }
+
+    mutating func resetTransform() {
+        cropCenterX = 0.5; cropCenterY = 0.5; cropWidth = 1.0; cropHeight = 1.0
+        scale = 1.0; offsetX = 0.0; offsetY = 0.0
     }
 }

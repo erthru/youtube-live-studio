@@ -31,19 +31,18 @@ final class YouTubeLiveService: ObservableObject {
         let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
         while Date() < deadline {
             let status = try await api.getLiveStreamStatus(id: streamID, accessToken: accessToken)
-            // Common values: inactive, ready, active
             if status.streamStatus == "active" {
                 return true
             }
-            // If YouTube reports an error on the stream, fail early.
-            if let health = status.healthStatus?.lowercased(), health == "error" {
-                // Stream reported an error; keep waiting briefly but this usually means bad ingest.
-            }
             try await Task.sleep(nanoseconds: 2_000_000_000)
         }
-        // Last check
         let status = try await api.getLiveStreamStatus(id: streamID, accessToken: accessToken)
         return status.streamStatus == "active"
+    }
+
+    func getStreamStatus(streamID: String, accessToken: String) async throws -> String {
+        let status = try await api.getLiveStreamStatus(id: streamID, accessToken: accessToken)
+        return status.streamStatus
     }
 
     func transitionToLive(accessToken: String) async throws {
@@ -64,7 +63,7 @@ final class YouTubeLiveService: ObservableObject {
             throw NSError(domain: "YouTubeLiveService", code: 409, userInfo: [NSLocalizedDescriptionKey: "Broadcast is already complete. Create a new broadcast."])
         }
 
-        // If not testing/live yet, try to move to testing first.
+        // ready -> testing (requires active ingest)
         if life == "ready" || life == "created" {
             do {
                 latest = try await api.transitionBroadcast(id: b.id, status: "testing", accessToken: accessToken)
@@ -73,44 +72,90 @@ final class YouTubeLiveService: ObservableObject {
             } catch {
                 latest = await refresh()
                 life = latest.status.lowercased()
-                if life == "live" || life == "testing" {
-                    // redundant/auto-transitioned; continue
+                if life == "live" { return }
+                if life == "testing" || life == "teststarting" {
+                    // already transitioning
                 } else if isIgnorableTransitionError(error) {
-                    // continue and try live below
+                    // continue
                 } else {
-                    // Some projects reject testing->... depending on state; try live anyway below.
+                    throw NSError(domain: "YouTubeLiveService", code: 403, userInfo: [NSLocalizedDescriptionKey: "Could not move broadcast to testing (status: \(life)). \(error.localizedDescription)"])
                 }
+            }
+
+            // wait for testing
+            for _ in 0..<20 {
+                latest = await refresh()
+                life = latest.status.lowercased()
+                if life == "testing" || life == "live" { break }
+                if life == "teststarting" || life == "ready" {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                break
             }
         }
 
+        latest = await refresh()
+        life = latest.status.lowercased()
         if life == "live" { return }
-
-        // Attempt live transition.
-        do {
-            latest = try await api.transitionBroadcast(id: b.id, status: "live", accessToken: accessToken)
-            currentBroadcast = latest
-            return
-        } catch {
-            latest = await refresh()
-            life = latest.status.lowercased()
-            if life == "live" {
-                return
-            }
-            if isIgnorableTransitionError(error) {
-                // Redundant transition means YouTube thinks it's already in/near that state.
-                // If we're testing, that's good enough for many cases; but prefer live.
-                if life == "testing" {
-                    // Give YouTube a moment and recheck once.
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    let rechecked = await refresh()
-                    if rechecked.status.lowercased() == "live" { return }
-                    // Stay unthrown: stream is already going through YouTube; UI will show testing/live based on status.
-                    return
-                }
-                return
-            }
-            throw error
+        if life == "complete" {
+            throw NSError(domain: "YouTubeLiveService", code: 409, userInfo: [NSLocalizedDescriptionKey: "Broadcast is already complete. Create a new broadcast."])
         }
+
+        // testing -> live
+        if life == "testing" || life == "teststarting" {
+            // wait if still testStarting
+            var waits = 0
+            while life == "teststarting" && waits < 15 {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                latest = await refresh()
+                life = latest.status.lowercased()
+                waits += 1
+            }
+
+            if life == "live" { return }
+
+            do {
+                latest = try await api.transitionBroadcast(id: b.id, status: "live", accessToken: accessToken)
+                currentBroadcast = latest
+                life = latest.status.lowercased()
+            } catch {
+                latest = await refresh()
+                life = latest.status.lowercased()
+                if life == "live" { return }
+                if isIgnorableTransitionError(error) {
+                    // redundant/invalid but may already be live or starting
+                    for _ in 0..<10 {
+                        latest = await refresh()
+                        life = latest.status.lowercased()
+                        if life == "live" { return }
+                        if life == "livestarting" { try await Task.sleep(nanoseconds: 1_000_000_000); continue }
+                        break
+                    }
+                    if life == "live" || life == "livestarting" || life == "testing" { return }
+                }
+                throw error
+            }
+
+            // wait for live
+            for _ in 0..<15 {
+                latest = await refresh()
+                life = latest.status.lowercased()
+                if life == "live" { return }
+                if life == "livestarting" {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+                break
+            }
+            if life == "live" || life == "livestarting" { return }
+        }
+
+        // Last resort: if YouTube already made it live, accept; otherwise report status.
+        latest = await refresh()
+        life = latest.status.lowercased()
+        if life == "live" || life == "livestarting" { return }
+        throw NSError(domain: "YouTubeLiveService", code: 409, userInfo: [NSLocalizedDescriptionKey: "Cannot go live from broadcast status '\(life)'. Wait for ingest to be active and try again."])
     }
 
     func endBroadcast(accessToken: String) async throws {
@@ -130,7 +175,7 @@ final class YouTubeLiveService: ObservableObject {
 
     private func isIgnorableTransitionError(_ error: Error) -> Bool {
         let msg = error.localizedDescription.lowercased()
-        return msg.contains("redundanttransition") || msg.contains("redundant transition") || (msg.contains("invalid transition") && msg.contains("redundant"))
+        return msg.contains("redundanttransition") || msg.contains("redundant transition") || (msg.contains("invalidtransition") || msg.contains("invalid transition"))
     }
 
     func clearCurrent() {

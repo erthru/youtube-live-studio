@@ -98,9 +98,11 @@ final class AppSession: ObservableObject {
 
             // 2) Wait for YouTube to receive ingest and the stream to become active.
             streaming.setStatus("Waiting for YouTube ingest...")
-            let becameActive = try await youtube.waitForStreamActive(streamID: stream.id, accessToken: token, timeoutSeconds: 45)
+            let becameActive = try await waitForIngestOrFailure(streamID: stream.id, accessToken: token, timeoutSeconds: 45)
             if !becameActive {
-                throw NSError(domain: "AppSession", code: 11, userInfo: [NSLocalizedDescriptionKey: "YouTube did not receive the stream ingest yet. Check capture card/input and ffmpeg log, then try again."])
+                let ff = streaming.lastError ?? streaming.stats.logLine
+                let detail = ff.isEmpty ? "" : " ffmpeg: \(ff)"
+                throw NSError(domain: "AppSession", code: 11, userInfo: [NSLocalizedDescriptionKey: "YouTube did not receive the stream ingest yet. Check capture device/permission/format (try 1280x720@30 for webcam).\(detail)"])
             }
 
             // 3) Transition broadcast to live (with safe handling for redundant/auto transitions).
@@ -140,6 +142,28 @@ final class AppSession: ObservableObject {
         guard !isLive else { return }
         showCreateBroadcast = true
     }
+
+    private func waitForIngestOrFailure(streamID: String, accessToken: String, timeoutSeconds: Int) async throws -> Bool {
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        while Date() < deadline {
+            // If ffmpeg died, fail fast with its log.
+            if let err = streaming.lastError, !err.isEmpty {
+                throw NSError(domain: "AppSession", code: 12, userInfo: [NSLocalizedDescriptionKey: err])
+            }
+            if !streaming.isRunning {
+                let msg = streaming.lastError ?? streaming.stats.logLine
+                throw NSError(domain: "AppSession", code: 13, userInfo: [NSLocalizedDescriptionKey: msg.isEmpty ? "ffmpeg stopped before YouTube received ingest." : msg])
+            }
+
+            let status = try await youtube.getStreamStatus(streamID: streamID, accessToken: tokenOr(accessToken: accessToken))
+            if status.lowercased() == "active" { return true }
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        let status = try await youtube.getStreamStatus(streamID: streamID, accessToken: tokenOr(accessToken: accessToken))
+        return status.lowercased() == "active"
+    }
+
+    private func tokenOr(accessToken: String) -> String { accessToken }
 
     func signOut() {
         Task { await streaming.stop() }

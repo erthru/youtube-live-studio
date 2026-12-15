@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Combine
 
 struct StreamStats: Equatable {
@@ -44,23 +45,15 @@ final class StreamingEngine: ObservableObject {
         let fps = max(1, settings.fps)
         let outW = settings.width
         let outH = settings.height
-        // Capture cards are typically 1080p landscape. Rotate/flip first, then fit to selected output canvas.
-        // No auto-crop: rotating a 16:9 source 90° naturally becomes 9:16.
-        let captureW = 1920
-        let captureH = 1080
-        var filters: [String] = []
-        switch settings.rotation {
-        case .deg0: break
-        case .deg90: filters.append("transpose=1")
-        case .deg180: filters.append("transpose=1,transpose=1")
-        case .deg270: filters.append("transpose=2")
-        }
-        if settings.flipHorizontal { filters.append("hflip") }
-        if settings.flipVertical { filters.append("vflip") }
-        filters.append("scale=\(outW):\(outH):force_original_aspect_ratio=decrease")
-        filters.append("pad=\(outW):\(outH):(ow-iw)/2:(oh-ih)/2:black")
-        filters.append("format=yuv420p")
-        let vf = filters.joined(separator: ",")
+        let isQuarterTurn = (settings.rotation == .deg90 || settings.rotation == .deg270)
+        let preferredW = isQuarterTurn ? outH : outW
+        let preferredH = isQuarterTurn ? outW : outH
+        // Pick an actual capture mode supported by the selected device (fixes webcam 1080p60 errors).
+        let mode = devicesBestCaptureMode(deviceID: settings.videoDeviceID, preferredWidth: preferredW, preferredHeight: preferredH, preferredFPS: fps)
+        let captureW = mode.width
+        let captureH = mode.height
+        let captureFPS = mode.fps
+        let vf = VideoTransform.ffmpegFilter(settings: settings, captureWidth: captureW, captureHeight: captureH)
         let captureSize = "\(captureW)x\(captureH)"
         let vBitrate = "\(max(500, settings.videoBitrateKbps))k"
         let aBitrate = "\(max(64, settings.audioBitrateKbps))k"
@@ -72,10 +65,11 @@ final class StreamingEngine: ObservableObject {
             "-loglevel", "info",
             "-fflags", "nobuffer",
             "-f", "avfoundation",
-            "-framerate", String(fps),
+            "-framerate", String(captureFPS),
             "-video_size", captureSize,
             "-i", input,
             "-vf", vf,
+            "-r", String(fps),
             "-c:v", "h264_videotoolbox",
             "-b:v", vBitrate,
             "-maxrate", vBitrate,
@@ -99,13 +93,14 @@ final class StreamingEngine: ObservableObject {
                 "-loglevel", "info",
                 "-fflags", "nobuffer",
                 "-f", "avfoundation",
-                "-framerate", String(fps),
+                "-framerate", String(captureFPS),
                 "-video_size", captureSize,
                 "-i", "\(vIdx):none",
                 "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
                 "-map", "0:v:0",
                 "-map", "1:a:0",
                 "-vf", vf,
+                "-r", String(fps),
                 "-c:v", "h264_videotoolbox",
                 "-b:v", vBitrate,
                 "-maxrate", vBitrate,
@@ -203,6 +198,39 @@ final class StreamingEngine: ObservableObject {
         stderrPipe?.fileHandleForReading.readabilityHandler = nil
         stderrPipe = nil
         stats.status = "Stopped"
+    }
+
+    private func devicesBestCaptureMode(deviceID: String?, preferredWidth: Int, preferredHeight: Int, preferredFPS: Int) -> CaptureMode {
+        // Inline simple fallback using AVFoundation formats (DeviceManager is main-actor isolated).
+        guard let deviceID, let device = AVCaptureDevice(uniqueID: deviceID) else {
+            return CaptureMode(width: preferredWidth, height: preferredHeight, fps: preferredFPS)
+        }
+        var best: CaptureMode? = nil
+        var bestScore = Int.min
+        for format in device.formats {
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            let w = Int(dims.width), h = Int(dims.height)
+            guard w > 0, h > 0 else { continue }
+            for range in format.videoSupportedFrameRateRanges {
+                let maxFPS = Int(range.maxFrameRate.rounded())
+                let minFPS = Int(range.minFrameRate.rounded())
+                let candidates = [60,30,25,24].filter { $0 >= minFPS && $0 <= maxFPS }
+                let fpsValues = candidates.isEmpty ? [max(1, min(preferredFPS, maxFPS))] : candidates
+                for fps in fpsValues {
+                    var score = 0
+                    if fps == preferredFPS { score += 100 } else if fps == 30 { score += 30 }
+                    if w == preferredWidth && h == preferredHeight { score += 120 }
+                    let aspect = Double(w)/Double(h)
+                    let prefAspect = Double(preferredWidth)/Double(max(1, preferredHeight))
+                    let diff = abs(aspect - prefAspect)
+                    if diff < 0.05 { score += 40 } else if diff < 0.2 { score += 10 }
+                    if w == 1920 && h == 1080 { score += 20 }
+                    if w == 1280 && h == 720 { score += 15 }
+                    if score > bestScore { bestScore = score; best = CaptureMode(width: w, height: h, fps: fps) }
+                }
+            }
+        }
+        return best ?? CaptureMode(width: 1280, height: 720, fps: min(preferredFPS, 30))
     }
 
     func setStatus(_ status: String) {

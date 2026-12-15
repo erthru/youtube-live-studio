@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LiveRoomView: View {
     @EnvironmentObject private var session: AppSession
+    @State private var dragStartOffset: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 0) {
@@ -112,10 +113,36 @@ struct LiveRoomView: View {
                             session: session.preview.session,
                             rotation: session.settings.rotation,
                             flipHorizontal: session.settings.flipHorizontal,
-                            flipVertical: session.settings.flipVertical
+                            flipVertical: session.settings.flipVertical,
+                            scale: session.settings.scale,
+                            offsetX: session.settings.offsetX,
+                            offsetY: session.settings.offsetY
                         )
                         .frame(width: fitW, height: fitH)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .gesture(
+                            DragGesture()
+                                .onChanged { value in
+                                    let dx = Double(value.translation.width / max(1, fitW))
+                                    let dy = Double(value.translation.height / max(1, fitH))
+                                    session.settings.offsetX = max(-1.5, min(1.5, Double(dragStartOffset.width) + dx))
+                                    session.settings.offsetY = max(-1.5, min(1.5, Double(dragStartOffset.height) + dy))
+                                }
+                                .onEnded { _ in
+                                    dragStartOffset = CGSize(width: session.settings.offsetX, height: session.settings.offsetY)
+                                }
+                        )
+                        .onAppear {
+                            dragStartOffset = CGSize(width: session.settings.offsetX, height: session.settings.offsetY)
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            HStack(spacing: 8) {
+                                Button("Reset") { session.settings.resetTransform() }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                            .padding(8)
+                        }
                     } else {
                         VStack(spacing: 10) {
                             Image(systemName: "video.slash")
@@ -145,56 +172,8 @@ struct LiveRoomView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            audioMeter
         }
         .padding(16)
-    }
-
-    private var audioMeter: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Toggle("Monitor audio (hear yourself)", isOn: Binding(
-                    get: { session.preview.monitorAudioEnabled },
-                    set: { session.preview.setMonitorAudioEnabled($0) }
-                ))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-
-                Spacer()
-                Text("\(Int(session.preview.audioLevel * 100))%")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.gray.opacity(0.2))
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(audioColor)
-                        .frame(width: max(2, geo.size.width * session.preview.audioLevel))
-                    HStack(spacing: 0) {
-                        ForEach(0..<10, id: \.self) { i in
-                            Rectangle().fill(Color.black.opacity(i == 7 || i == 9 ? 0.25 : 0.08))
-                                .frame(width: 1)
-                            if i < 9 { Spacer(minLength: 0) }
-                        }
-                    }
-                }
-            }
-            .frame(height: 12)
-            .animation(.linear(duration: 0.08), value: session.preview.audioLevel)
-
-            Text("Meter shows input level. Monitoring is off by default (turn on to hear your mic/capture audio).")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 4)
-    }
-
-    private var audioColor: Color {
-        let level = session.preview.audioLevel
-        if level > 0.85 { return .red }
-        if level > 0.65 { return .orange }
-        return .green
     }
 
     private var previewOverlayText: String {
@@ -226,6 +205,11 @@ struct LiveRoomView: View {
                         Text(d.name).tag(d.id)
                     }
                 }
+
+                Toggle("Monitor audio (hear yourself)", isOn: Binding(
+                    get: { session.preview.monitorAudioEnabled },
+                    set: { session.preview.setMonitorAudioEnabled($0) }
+                ))
 
                 Button("Refresh Devices") {
                     Task { await session.refreshDevices() }
@@ -263,7 +247,21 @@ struct LiveRoomView: View {
                 Toggle("Flip Horizontal", isOn: $session.settings.flipHorizontal)
                 Toggle("Flip Vertical", isOn: $session.settings.flipVertical)
 
-                Text("Rotation/flip applies to preview and ffmpeg output. 16:9 rotated 90° becomes 9:16 (no auto-crop).")
+                VStack(alignment: .leading) {
+                    Text("Zoom: \(String(format: "%.2f", session.settings.scale))x")
+                    Slider(value: $session.settings.scale, in: 0.5...2.5)
+                }
+                VStack(alignment: .leading) {
+                    Text("Crop width: \(Int(session.settings.cropWidth * 100))%")
+                    Slider(value: $session.settings.cropWidth, in: 0.3...1.0)
+                }
+                VStack(alignment: .leading) {
+                    Text("Crop height: \(Int(session.settings.cropHeight * 100))%")
+                    Slider(value: $session.settings.cropHeight, in: 0.3...1.0)
+                }
+                Button("Reset position/crop") { session.settings.resetTransform() }
+
+                Text("Drag preview to reposition. Rotate 90° turns 16:9 into 9:16 (no auto-crop).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

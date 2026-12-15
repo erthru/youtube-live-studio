@@ -8,17 +8,13 @@ final class CapturePreviewManager: ObservableObject {
     @Published private(set) var session = AVCaptureSession()
     @Published private(set) var isRunning = false
     @Published var lastError: String?
-    @Published var audioLevel: Double = 0.0 // 0...1
     @Published var monitorAudioEnabled: Bool = false {
         didSet { applyMonitorSetting() }
     }
 
     private var currentVideoID: String?
     private var currentAudioID: String?
-    private let audioOutput = AVCaptureAudioDataOutput()
     private let audioPreviewOutput = AVCaptureAudioPreviewOutput()
-    private let audioQueue = DispatchQueue(label: "capture.audio.level")
-    private var audioDelegate: AudioLevelDelegate?
 
     func start(videoDeviceID: String?, audioDeviceID: String?) {
         lastError = nil
@@ -62,27 +58,14 @@ final class CapturePreviewManager: ObservableObject {
                 if session.canAddInput(aInput) {
                     session.addInput(aInput)
                 }
-
-                // Audio level meter output.
-                if session.canAddOutput(audioOutput) {
-                    let delegate = AudioLevelDelegate { [weak self] level in
-                        Task { @MainActor in self?.audioLevel = level }
-                    }
-                    audioDelegate = delegate
-                    audioOutput.setSampleBufferDelegate(delegate, queue: audioQueue)
-                    session.addOutput(audioOutput)
-                }
-
                 // Audio monitoring output (hear yourself) - default off.
                 if session.canAddOutput(audioPreviewOutput) {
                     session.addOutput(audioPreviewOutput)
                     audioPreviewOutput.volume = monitorAudioEnabled ? 1.0 : 0.0
                 }
             } catch {
-                // Preview can continue without audio meter/monitor.
+                // Preview can continue without audio monitor.
             }
-        } else {
-            audioLevel = 0
         }
 
         configureFormat(device: video, width: 1920, height: 1080, fps: 60)
@@ -106,7 +89,6 @@ final class CapturePreviewManager: ObservableObject {
             if s.isRunning { s.stopRunning() }
             Task { @MainActor in
                 self.isRunning = false
-                self.audioLevel = 0
             }
         }
     }
@@ -116,7 +98,6 @@ final class CapturePreviewManager: ObservableObject {
     }
 
     private func applyMonitorSetting() {
-        // If output isn't in session yet, it will be applied on next start.
         if session.outputs.contains(audioPreviewOutput) {
             audioPreviewOutput.volume = monitorAudioEnabled ? 1.0 : 0.0
         }
@@ -140,35 +121,5 @@ final class CapturePreviewManager: ObservableObject {
             device.activeVideoMaxFrameDuration = duration
             device.unlockForConfiguration()
         } catch { }
-    }
-}
-
-private final class AudioLevelDelegate: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
-    let onLevel: @Sendable (Double) -> Void
-    init(onLevel: @escaping @Sendable (Double) -> Void) { self.onLevel = onLevel }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-        var length = 0
-        var dataPointer: UnsafeMutablePointer<Int8>?
-        let status = CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: &length, dataPointerOut: &dataPointer)
-        guard status == kCMBlockBufferNoErr, let dataPointer, length > 0 else { return }
-
-        let sampleCount = length / MemoryLayout<Int16>.size
-        guard sampleCount > 0 else { return }
-        let ptr = dataPointer.withMemoryRebound(to: Int16.self, capacity: sampleCount) { $0 }
-        var sum: Double = 0
-        let strideStep = max(1, sampleCount / 2000)
-        var count = 0
-        var i = 0
-        while i < sampleCount {
-            let s = Double(ptr[i]) / 32768.0
-            sum += s * s
-            count += 1
-            i += strideStep
-        }
-        let rms = sqrt(sum / Double(max(1, count)))
-        let scaled = min(1.0, rms * 8.0)
-        onLevel(scaled)
     }
 }

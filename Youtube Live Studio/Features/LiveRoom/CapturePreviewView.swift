@@ -7,11 +7,14 @@ struct CapturePreviewView: NSViewRepresentable {
     let rotation: RotationOption
     let flipHorizontal: Bool
     let flipVertical: Bool
+    let scale: Double
+    let offsetX: Double
+    let offsetY: Double
 
     func makeNSView(context: Context) -> PreviewNSView {
         let view = PreviewNSView()
         view.previewLayer.session = session
-        view.apply(rotation: rotation, flipH: flipHorizontal, flipV: flipVertical)
+        view.apply(rotation: rotation, flipH: flipHorizontal, flipV: flipVertical, scale: scale, offsetX: offsetX, offsetY: offsetY)
         return view
     }
 
@@ -19,7 +22,7 @@ struct CapturePreviewView: NSViewRepresentable {
         if nsView.previewLayer.session !== session {
             nsView.previewLayer.session = session
         }
-        nsView.apply(rotation: rotation, flipH: flipHorizontal, flipV: flipVertical)
+        nsView.apply(rotation: rotation, flipH: flipHorizontal, flipV: flipVertical, scale: scale, offsetX: offsetX, offsetY: offsetY)
     }
 }
 
@@ -31,6 +34,7 @@ final class PreviewNSView: NSView {
         wantsLayer = true
         layer = CALayer()
         layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
         previewLayer.videoGravity = .resizeAspect
         previewLayer.frame = bounds
         previewLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
@@ -49,48 +53,50 @@ final class PreviewNSView: NSView {
         CATransaction.commit()
     }
 
-    func apply(rotation: RotationOption, flipH: Bool, flipV: Bool) {
+    func apply(rotation: RotationOption, flipH: Bool, flipV: Bool, scale: Double, offsetX: Double, offsetY: Double) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        // Prefer connection rotation for correct sizing (no crop), fallback to transform.
+        // Rotation via connection when possible.
+        var base = CATransform3DIdentity
         if let connection = previewLayer.connection {
             let angle = CGFloat(rotation.rawValue)
             if connection.isVideoRotationAngleSupported(angle) {
                 connection.videoRotationAngle = angle
-                previewLayer.transform = CATransform3DIdentity
             } else {
-                var t = CATransform3DIdentity
                 switch rotation {
                 case .deg0: break
-                case .deg90: t = CATransform3DRotate(t, CGFloat.pi / 2, 0, 0, 1)
-                case .deg180: t = CATransform3DRotate(t, CGFloat.pi, 0, 0, 1)
-                case .deg270: t = CATransform3DRotate(t, -CGFloat.pi / 2, 0, 0, 1)
+                case .deg90: base = CATransform3DRotate(base, CGFloat.pi / 2, 0, 0, 1)
+                case .deg180: base = CATransform3DRotate(base, CGFloat.pi, 0, 0, 1)
+                case .deg270: base = CATransform3DRotate(base, -CGFloat.pi / 2, 0, 0, 1)
                 }
-                previewLayer.transform = t
             }
             if connection.isVideoMirroringSupported {
                 connection.automaticallyAdjustsVideoMirroring = false
                 connection.isVideoMirrored = flipH
+            } else {
+                base = CATransform3DScale(base, flipH ? -1 : 1, 1, 1)
             }
         } else {
-            var t = CATransform3DIdentity
             switch rotation {
             case .deg0: break
-            case .deg90: t = CATransform3DRotate(t, CGFloat.pi / 2, 0, 0, 1)
-            case .deg180: t = CATransform3DRotate(t, CGFloat.pi, 0, 0, 1)
-            case .deg270: t = CATransform3DRotate(t, -CGFloat.pi / 2, 0, 0, 1)
+            case .deg90: base = CATransform3DRotate(base, CGFloat.pi / 2, 0, 0, 1)
+            case .deg180: base = CATransform3DRotate(base, CGFloat.pi, 0, 0, 1)
+            case .deg270: base = CATransform3DRotate(base, -CGFloat.pi / 2, 0, 0, 1)
             }
-            t = CATransform3DScale(t, flipH ? -1 : 1, 1, 1)
-            previewLayer.transform = t
+            base = CATransform3DScale(base, flipH ? -1 : 1, 1, 1)
         }
 
-        // Vertical flip is applied via transform on layer when mirroring not enough.
-        // (connection mirroring handles horizontal; vertical flip we handle by scaling)
+        // User transform: zoom + pan.
+        let s = CGFloat(max(0.5, min(3.0, scale)))
+        base = CATransform3DTranslate(base, CGFloat(offsetX) * bounds.width, CGFloat(-offsetY) * bounds.height, 0)
+        base = CATransform3DScale(base, s, s, 1)
         if flipV {
-            previewLayer.transform = CATransform3DConcat(previewLayer.transform, CATransform3DMakeScale(1, -1, 1))
+            base = CATransform3DScale(base, 1, -1, 1)
         }
 
+        previewLayer.transform = base
+        previewLayer.frame = bounds
         CATransaction.commit()
     }
 }
