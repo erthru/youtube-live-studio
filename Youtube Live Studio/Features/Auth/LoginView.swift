@@ -21,7 +21,10 @@ struct LoginView: View {
             }
 
             Button {
-                Task { await session.auth.signIn(); if session.auth.isSignedIn { await session.onSignedIn() } }
+                Task {
+                    await session.auth.signIn()
+                    if session.auth.isSignedIn { await session.onSignedIn() }
+                }
             } label: {
                 if session.auth.isBusy {
                     ProgressView().controlSize(.small)
@@ -33,14 +36,30 @@ struct LoginView: View {
             .buttonStyle(.borderedProminent)
             .disabled(session.auth.isBusy)
 
+            if !GoogleOAuthConfig.isConfigured {
+                VStack(spacing: 6) {
+                    Text("Google OAuth not configured (local setup required).")
+                        .font(.footnote.weight(.semibold))
+                    Text("Copy `Secrets.example.plist` to `Secrets.plist` and set your Desktop OAuth client ID.\nEnable YouTube Data API v3 in Google Cloud Console.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: 520)
+                .padding(10)
+                .background(.yellow.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             if let err = session.auth.lastError ?? session.lastError {
                 Text(err)
                     .font(.footnote)
                     .foregroundStyle(.red)
-                    .frame(maxWidth: 420)
+                    .frame(maxWidth: 520)
+                    .textSelection(.enabled)
             }
 
-            Text("Local MVP build. OAuth/YouTube API wiring comes next.")
+            Text("RTMPS streaming engine is the next step. OAuth + YouTube API wiring is in place.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 

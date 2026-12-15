@@ -5,3 +5,7 @@ xcuserdata/
 *.moved-aside
 DerivedData/
 .build/
+
+# Local secrets (OAuth client config) - DO NOT COMMIT
+Youtube Live Studio/Secrets.plist
+Secrets.plist

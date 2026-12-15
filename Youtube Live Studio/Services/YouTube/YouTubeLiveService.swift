@@ -12,52 +12,39 @@ final class YouTubeLiveService: ObservableObject {
     @Published private(set) var currentBroadcast: LiveBroadcast?
     @Published private(set) var currentStream: LiveStreamInfo?
 
-    // TODO: Use Google OAuth access token + YouTube Data API v3:
-    // - liveBroadcasts.insert / list / transition
-    // - liveStreams.insert / list
-    // - liveBroadcasts.bind
-    //
-    // The flow for "new broadcast every start":
-    // 1) create liveStream (get RTMPS ingestUrl + streamName/key)
-    // 2) create liveBroadcast
-    // 3) bind broadcast to stream
-    // 4) start local encoder to ingest URL
-    // 5) transition broadcast: testing -> live
-    // 6) on stop: transition complete and stop encoder
+    private let api = YouTubeAPI()
 
-    func loadChannel() async throws {
-        // Placeholder until API wiring is added.
-        channel = YouTubeChannelInfo(id: "channel-placeholder", title: "Your YouTube Channel")
+    func loadChannel(accessToken: String) async throws {
+        channel = try await api.fetchMyChannel(accessToken: accessToken)
     }
 
-    func createBroadcast(draft: BroadcastDraft) async throws {
-        // Placeholder: create local objects so the UI can be built.
-        let broadcast = LiveBroadcast(
-            id: UUID().uuidString,
-            title: draft.title.isEmpty ? "Untitled live stream" : draft.title,
-            description: draft.description,
-            privacy: draft.privacy,
-            status: "ready"
-        )
-        let stream = LiveStreamInfo(
-            id: UUID().uuidString,
-            ingestUrl: "rtmps://a.rtmps.youtube.com/live2",
-            streamName: "stream-key-from-api"
-        )
-        currentBroadcast = broadcast
+    /// "New broadcast every start": create a fresh liveStream + liveBroadcast and bind them.
+    func createBroadcast(draft: BroadcastDraft, accessToken: String) async throws {
+        let stream = try await api.createLiveStream(title: draft.title, accessToken: accessToken)
+        let broadcast = try await api.createLiveBroadcast(draft: draft, accessToken: accessToken)
+        let bound = try await api.bindBroadcast(broadcastID: broadcast.id, streamID: stream.id, accessToken: accessToken)
+        currentBroadcast = bound
         currentStream = stream
     }
 
-    func goLive() async throws {
-        guard var b = currentBroadcast else { return }
-        b.status = "live"
-        currentBroadcast = b
+    func transitionToLive(accessToken: String) async throws {
+        guard let b = currentBroadcast else { return }
+        // YouTube requires the broadcast to be in "testing" (ingest started) before going live.
+        // We attempt testing first, then live. If testing isn't possible yet, surface the error.
+        do {
+            _ = try await api.transitionBroadcast(id: b.id, status: "testing", accessToken: accessToken)
+        } catch {
+            // If already testing or transition not applicable, continue to try live.
+            // Keep the error only if live also fails.
+        }
+        let live = try await api.transitionBroadcast(id: b.id, status: "live", accessToken: accessToken)
+        currentBroadcast = live
     }
 
-    func endBroadcast() async throws {
-        guard var b = currentBroadcast else { return }
-        b.status = "complete"
-        currentBroadcast = b
+    func endBroadcast(accessToken: String) async throws {
+        guard let b = currentBroadcast else { return }
+        let ended = try await api.transitionBroadcast(id: b.id, status: "complete", accessToken: accessToken)
+        currentBroadcast = ended
     }
 
     func clearCurrent() {

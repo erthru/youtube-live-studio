@@ -19,7 +19,8 @@ final class AppSession: ObservableObject {
 
     func onSignedIn() async {
         do {
-            try await youtube.loadChannel()
+            let token = try await auth.validAccessToken()
+            try await youtube.loadChannel(accessToken: token)
             await devices.refresh()
             // Per product decision: open live room and prompt to create a new broadcast.
             showCreateBroadcast = true
@@ -34,7 +35,8 @@ final class AppSession: ObservableObject {
         lastError = nil
         phase = .creating
         do {
-            try await youtube.createBroadcast(draft: draft)
+            let token = try await auth.validAccessToken()
+            try await youtube.createBroadcast(draft: draft, accessToken: token)
             phase = .ready
             showCreateBroadcast = false
         } catch {
@@ -51,9 +53,11 @@ final class AppSession: ObservableObject {
         lastError = nil
         phase = .starting
         do {
-            // Real implementation: start local encoder -> push RTMPS ingest -> transition broadcast to live.
+            let token = try await auth.validAccessToken()
+            // Start local encoder to the RTMPS ingest first, then transition the broadcast to live.
+            // (Encoder is currently a placeholder; YouTube API transition is real once OAuth is configured.)
             try await streaming.start(stream: youtube.currentStream!, settings: settings)
-            try await youtube.goLive()
+            try await youtube.transitionToLive(accessToken: token)
             phase = .live
         } catch {
             lastError = error.localizedDescription
@@ -66,7 +70,8 @@ final class AppSession: ObservableObject {
         lastError = nil
         phase = .stopping
         do {
-            try await youtube.endBroadcast()
+            let token = try await auth.validAccessToken()
+            try await youtube.endBroadcast(accessToken: token)
         } catch {
             // Still stop local encoder even if API transition fails.
             lastError = error.localizedDescription
